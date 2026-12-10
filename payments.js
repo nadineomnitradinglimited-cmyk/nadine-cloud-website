@@ -284,6 +284,12 @@ async function attemptDomainRegistration(order) {
 // nameservers so the website and email work with nothing for the client to do.
 async function pointNewDomain(domain) {
   try {
+    const ns = (require('./whm').hostNameservers.get(domain) || []).filter(Boolean);
+    if (ns.length >= 2) {   // created on Nadine Cloud Host: point the domain at our Cloudflare zone
+      const reg = require('./registrar');
+      const r = typeof reg.setNameservers === 'function' ? await reg.setNameservers(domain, ns) : { ok: false, reason: 'registrar cannot set nameservers' };
+      return r.ok ? `\n\n--- Domain pointed to Nadine Cloud automatically ---\nNameservers: ${ns.join(', ')}` : `\n\n--- ACTION NEEDED: point the domain to Nadine Cloud ---\nSet these nameservers at the registrar: ${ns.join(', ')} (${r.reason})`;
+    }
     const { pointDomainToHosting } = require('./panel');
     const r = await pointDomainToHosting(domain);
     return r.ok ? `
@@ -313,7 +319,7 @@ function syntheticDbDomain(reference) {
 // Nadine Cloud control panel (www.nadinecloud.com/panel), which they open by logging in with this email address.
 async function sendPanelWelcome(order, acct, { what, extraHtml = '', extraText = '' }) {
   const { renderEmail } = require('./email');
-  const panelUrl = 'https://www.nadinecloud.com/panel?site=' + encodeURIComponent(acct.domain);
+  const panelUrl = acct.host === 'nadine-cloud-host' ? 'https://host.nadinecloud.com/#site/' + encodeURIComponent(acct.domain) + '/overview' : 'https://www.nadinecloud.com/panel?site=' + encodeURIComponent(acct.domain);
   const name = order.name || 'there';
   const html = renderEmail({
     heading: `Your ${what} is ready`,

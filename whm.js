@@ -112,9 +112,23 @@ function genUsername(domain) {
  * Creates a real cPanel hosting account on the reseller server.
  * pkgSlug must be one of 'avara' | 'elora' | 'veyra' | 'zyra'.
  */
+const hostNameservers = new Map();   // domain -> Cloudflare nameservers from the last provisioning
 async function createAccount({ domain, pkgSlug, contactemail }) {
   if (!PACKAGES[pkgSlug]) {
     return { ok: false, reason: 'unknown_package' };
+  }
+  // 10 Dec 2026: new customers are created on OUR server (Nadine Cloud Host, host.nadinecloud.com), not InMotion WHM.
+  // The key file only exists on our server and is readable only by this app; the door only answers on 127.0.0.1.
+  let provKey = ''; try { provKey = fs.readFileSync('/etc/nc-host/provision.key', 'utf8').trim(); } catch { /* not on our server */ }
+  if (provKey) {
+    const kind = DATABASE_PACKAGES[pkgSlug] ? 'database' : WORDPRESS_PACKAGES[pkgSlug] ? 'wordpress' : BUILDER_PACKAGES[pkgSlug] ? 'builder' : 'hosting';
+    try {
+      const r = await fetch('http://127.0.0.1:3040/api/internal/provision', { method: 'POST', headers: { 'content-type': 'application/json', 'x-nc': '1', 'x-nc-provision': provKey }, body: JSON.stringify({ domain, pkg: pkgSlug, kind, email: contactemail }), signal: AbortSignal.timeout(180000) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) return { ok: false, reason: j.error || `host_${r.status}` };
+      hostNameservers.set(domain, j.nameservers || []);
+      return { ok: true, domain, username: '(Nadine Cloud Host — client signs in with an email code)', password: '(none — no cPanel)', host: 'nadine-cloud-host', package: j.package, steps: j.steps, reason: 'created on Nadine Cloud Host' };
+    } catch (err) { return { ok: false, reason: 'host_request_failed', error: String(err) }; }
   }
   const username = genUsername(domain);
   const password = genPassword();
@@ -360,6 +374,7 @@ async function handleWatchSites(req, res) {
 }
 
 module.exports = {
+  hostNameservers,
   handleWatchSites,
   pauseSite, unpauseSite, resumePausedSite, stripBlock,
   whmRequest, ensurePackagesExist, createAccount, PACKAGES, WHM_HOST,
