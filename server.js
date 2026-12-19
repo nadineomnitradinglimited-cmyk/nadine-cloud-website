@@ -2,7 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { handleChat } = require('./chat');
-const { handleAdminClients, handleAdminRecordPayment, handleLipilaWebhook, handleCheckoutInitiate, handleCheckoutStatus, handleLencoWebhook, handleReceiptDownload, handleValidatePromo, handleAdminPromoCodes } = require('./payments');
+const { handleAdminClients, handleAdminRecordPayment, handleAdminEditPayment, handleLipilaWebhook, handleCheckoutInitiate, handleCheckoutStatus, handleLencoWebhook, handleReceiptDownload, handleValidatePromo, handleAdminPromoCodes } = require('./payments');
 const { handleContact, handleClientInbox } = require('./contact');
 const { handleSignup, handleLogin, handleLogout, handleMe, handleSendCode, handleVerifyCode } = require('./auth');
 const { handleDomainCheck } = require('./registrar');
@@ -229,7 +229,16 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && urlPath === '/api/admin/edit-payment') {
+    handleAdminEditPayment(req, res).catch((err) => {
+      console.error('edit-payment failed:', err);
+      if (!res.headersSent) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Could not edit that payment.' })); }
+    });
+    return;
+  }
+
   // Record a payment made outside the website (cash / MoMo / bank) for a hand-hosted client.
+
   if (req.method === 'POST' && urlPath === '/api/admin/record-payment') {
     handleAdminRecordPayment(req, res).catch((err) => {
       console.error('record-payment failed:', err);

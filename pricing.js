@@ -8,7 +8,40 @@
 // web/public/js/billing-toggle.js. Prices are in ZMW. Promo codes are applied AFTER this check
 // (against the amount that passed), so this only ever sees the list price.
 
+const fs = require('fs');
 const { checkAvailability } = require('./registrar');
+
+// ---- Domain selling price (19 Dec 2026): registrar cost + our margin ----
+// Rules come from /etc/nc-domain-price.json (set in the Nadine Cloud Control app), else the defaults:
+//   percent: margin on top of cost · minZmw: smallest profit per domain per year
+//   basis 'first': first year priced from the first-year cost; 'max': from the higher of first-year and renewal.
+const DOMAIN_PRICE_FILE = process.env.NC_DOMAIN_PRICE_FILE || '/etc/nc-domain-price.json';
+let domainRulesCache = { at: 0, v: null };
+function domainPriceRules() {
+  if (domainRulesCache.v && Date.now() - domainRulesCache.at < 60 * 1000) return domainRulesCache.v;
+  // protectRatio: with basis 'first', an ending whose renewal costs more than this many times the first
+  // year (e.g. .online $1.49 → $49.99) is still priced from the renewal, so we never sell at a loss.
+  const v = { percent: 15, minZmw: 70, basis: 'first', protectRatio: 3 };
+  try {
+    const j = JSON.parse(fs.readFileSync(DOMAIN_PRICE_FILE, 'utf8'));
+    if (Number.isFinite(j.percent) && j.percent >= 0 && j.percent <= 300) v.percent = j.percent;
+    if (Number.isFinite(j.minZmw) && j.minZmw >= 0 && j.minZmw <= 5000) v.minZmw = j.minZmw;
+    if (j.basis === 'first' || j.basis === 'max') v.basis = j.basis;
+    if (Number.isFinite(j.protectRatio) && j.protectRatio >= 1 && j.protectRatio <= 20) v.protectRatio = j.protectRatio;
+  } catch { /* no file: defaults */ }
+  domainRulesCache = { at: Date.now(), v };
+  return v;
+}
+function sellFromCostZmw(costZmw) { const r = domainPriceRules(); return Math.ceil(Math.max(costZmw * (1 + r.percent / 100), costZmw + r.minZmw)); }
+// first-year selling price in ZMW
+function domainSellZmw(firstUsd, renewUsd, rate) {
+  const r = domainPriceRules();
+  const ren = Number.isFinite(renewUsd) ? renewUsd : firstUsd;
+  const base = r.basis === 'max' || ren > firstUsd * r.protectRatio ? Math.max(firstUsd, ren) : firstUsd;
+  return sellFromCostZmw(base * rate);
+}
+// renewal selling price in ZMW (per year)
+function domainRenewSellZmw(firstUsd, renewUsd, rate) { return sellFromCostZmw((Number.isFinite(renewUsd) ? renewUsd : firstUsd) * rate); }
 
 // Same table as billing-toggle.js (months, discount) -- hosting only offers the longer periods.
 const PERIODS = {
@@ -110,8 +143,12 @@ async function checkPrice({ type, pkg, period, plan, domain, amount }) {
       if (quote.isPremium || typeof quote.price !== 'number') {
         return { ok: false, error: `${domain} is a premium domain. Please email us to buy it.` };
       }
-      const expected = Math.ceil(quote.price * (await usdToZmw()));
-      return amount >= Math.floor(expected * DOMAIN_TOLERANCE) ? { ok: true } : fail(expected);
+      // Selling price = cost + margin (domainSellZmw). The small tolerance is for rate moves between the
+      // search and the payment, but the amount may never be below what the domain costs us.
+      const rate = await usdToZmw();
+      const expected = domainSellZmw(quote.price, quote.renewalPrice, rate);
+      const cost = Math.ceil(quote.price * rate);
+      return amount >= Math.max(Math.floor(expected * DOMAIN_TOLERANCE), cost) ? { ok: true } : fail(expected);
     }
     default:
       // Unknown or empty product type: nothing is provisioned and no domain is bought automatically for these,
@@ -120,4 +157,4 @@ async function checkPrice({ type, pkg, period, plan, domain, amount }) {
   }
 }
 
-module.exports = { checkPrice, hostingExpected, usdToZmw, PERIODS, HOSTING };
+module.exports = { checkPrice, hostingExpected, usdToZmw, domainSellZmw, domainRenewSellZmw, domainPriceRules, PERIODS, HOSTING };

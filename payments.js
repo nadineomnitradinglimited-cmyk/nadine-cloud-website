@@ -1152,6 +1152,36 @@ async function handleAdminRecordPayment(req, res) {
   sendJson(res, 200, { ok: true, reference, paidUntil: expires.toISOString(), siteResumed: Boolean(back.resumed) });
 }
 
+async function handleAdminEditPayment(req, res) {
+  if (!isAdminAuthorized(req)) return sendJson(res, 401, { error: 'Unauthorized.' });
+  if (!dbConfigured()) return sendJson(res, 503, { error: 'Database not configured.' });
+  await ensureSchema();
+  let p;
+  try { p = JSON.parse(await readBody(req, 2000)); } catch { return sendJson(res, 400, { error: 'Invalid request.' }); }
+
+  const reference = typeof p.reference === 'string' ? p.reference.trim() : '';
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(reference)) return sendJson(res, 400, { error: 'Invalid payment reference.' });
+  const status = typeof p.status === 'string' ? p.status : 'paid';
+  if (!['paid', 'pending', 'cancelled', 'failed', 'refunded'].includes(status)) return sendJson(res, 400, { error: 'Invalid status.' });
+  const amount = Number(p.amount);
+  if (!Number.isFinite(amount) || amount < 0) return sendJson(res, 400, { error: 'Invalid amount.' });
+  const expiresAt = typeof p.expiresAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.expiresAt)
+    ? new Date(p.expiresAt + 'T12:00:00.000Z')
+    : null;
+  if (!expiresAt || Number.isNaN(expiresAt.getTime())) return sendJson(res, 400, { error: 'Invalid paid-until date.' });
+
+  const found = await getPool().query('SELECT reference FROM orders WHERE reference = $1', [reference]);
+  if (!found.rows.length) return sendJson(res, 404, { error: 'Payment not found.' });
+  const updated = await getPool().query(
+    `UPDATE orders SET amount = $2, status = $3, expires_at = $4,
+      paid_at = CASE WHEN $3 = 'paid' THEN COALESCE(paid_at, now()) ELSE NULL END
+     WHERE reference = $1 RETURNING reference, amount, status, expires_at, paid_at`,
+    [reference, amount, status, expiresAt]
+  );
+  console.log('[admin-edit-payment]', JSON.stringify({ reference, amount, status, expiresAt: expiresAt.toISOString(), at: new Date().toISOString() }));
+  sendJson(res, 200, { ok: true, payment: updated.rows[0] });
+}
+
 async function handleLencoWebhook(req, res) {
   let raw;
   try {
@@ -1401,4 +1431,4 @@ async function handleBillingBar(req, res) {
 `);
 }
 
-module.exports = { handleBillingBar, handleAdminClients, handleAdminRecordPayment, lookupManagedClient, handleLipilaWebhook, handleCheckoutInitiate, handleCheckoutStatus, handleLencoWebhook, handleReceiptDownload, handleValidatePromo, handleAdminPromoCodes, emailAccountDetailsToCustomer };
+module.exports = { handleBillingBar, handleAdminClients, handleAdminRecordPayment, handleAdminEditPayment, lookupManagedClient, handleLipilaWebhook, handleCheckoutInitiate, handleCheckoutStatus, handleLencoWebhook, handleReceiptDownload, handleValidatePromo, handleAdminPromoCodes, emailAccountDetailsToCustomer };

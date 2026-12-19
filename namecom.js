@@ -149,9 +149,17 @@ async function handleDomainCheck(req, res, urlParams) {
     const results = await checkAvailability(TLDS.map((tld) => `${name}.${tld}`));
     // ZMW quote = registrar price x today's rate, rounded up: the same figure pricing.js checks at checkout.
     // (required lazily: pricing.js itself requires the registrar)
-    const rate = await require('./pricing').usdToZmw();
+    // Our SELLING price (cost + margin, see pricing.js domainSellZmw). price/renewalPrice are replaced by the
+    // selling price in USD, so the website never shows what the domain costs us.
+    const pricing = require('./pricing');
+    const rate = await pricing.usdToZmw();
     for (const r of results) {
-      if (r.available && !r.isPremium && typeof r.price === 'number') r.priceZmw = Math.ceil(r.price * rate);
+      if (r.available && !r.isPremium && typeof r.price === 'number') {
+        r.priceZmw = pricing.domainSellZmw(r.price, r.renewalPrice, rate);
+        r.renewZmw = pricing.domainRenewSellZmw(r.price, r.renewalPrice, rate);
+        r.price = Math.round(r.priceZmw / rate * 100) / 100;
+        r.renewalPrice = Math.round(r.renewZmw / rate * 100) / 100;
+      } else { delete r.price; delete r.renewalPrice; delete r.premiumPrice; }
     }
     sendJson(res, 200, { results });
   } catch (err) {
